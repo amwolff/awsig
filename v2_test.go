@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/textproto"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -213,6 +214,39 @@ func testV2[T VerifiedRequest[exampleAuthData]](t *testing.T, newV2 func(Credent
 		n, err := r.Read(p)
 		assert.That(t, n == 0)
 		assert.That(t, errors.Is(err, io.EOF))
+	})
+	t.Run("path-style bucket", func(t *testing.T) {
+		// S3 signs a path-style request for /bucket as /bucket, but botocore signs it as /bucket/.
+		now := dummyNow(2026, time.September, 23, 0, 0, 0)
+		date := now().UTC().Format(http.TimeFormat)
+		expires := strconv.FormatInt(now().Add(time.Hour).Unix(), 10)
+
+		for _, tt := range []struct{ path, signed string }{
+			{"/bucket", "/bucket"},
+			{"/bucket", "/bucket/"},
+			{"/bucket/", "/bucket/"},
+		} {
+			t.Run(tt.path+" signed as "+tt.signed, func(t *testing.T) {
+				v2 := newV2(provider, now)
+
+				req := httptest.NewRequest(http.MethodGet, "https://s3.us-west-1.amazonaws.com"+tt.path, nil)
+				req.Header.Add("Date", date)
+				req.Header.Add("Authorization", "AWS "+accessKeyID+":"+calculateSignatureV2("GET\n\n\n"+date+"\n"+tt.signed, provider.secretAccessKey).String())
+
+				_, err := v2.Verify(req, "")
+				assert.NoError(t, err)
+
+				query := url.Values{
+					"AWSAccessKeyId": {accessKeyID},
+					"Expires":        {expires},
+					"Signature":      {calculateSignatureV2("GET\n\n\n"+expires+"\n"+tt.signed, provider.secretAccessKey).String()},
+				}
+				req = httptest.NewRequest(http.MethodGet, "https://s3.us-west-1.amazonaws.com"+tt.path+"?"+query.Encode(), nil)
+
+				_, err = v2.Verify(req, "")
+				assert.NoError(t, err)
+			})
+		}
 	})
 	t.Run("Unicode keys", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "https://s3.us-west-1.amazonaws.com/dictionary/fran%C3%A7ais/pr%c3%a9f%c3%a8re", nil)
