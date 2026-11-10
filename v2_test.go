@@ -440,4 +440,33 @@ func testV2[T VerifiedRequest[exampleAuthData]](t *testing.T, newV2 func(Credent
 		assert.That(t, errors.Is(err, ErrMalformedPOSTRequest))
 		assert.That(t, errors.Is(err, ErrMessageTooLarge))
 	})
+	t.Run("presigned (POST) without Signature", func(t *testing.T) {
+		// S3 answers InvalidArgument when only the Signature field is missing, but treats a form
+		// without AWSAccessKeyId as anonymous and answers AccessDenied.
+		for _, withAccessKeyID := range []bool{true, false} {
+			body := bytes.NewBuffer(nil)
+
+			mw := multipart.NewWriter(body)
+
+			assert.NoError(t, mw.WriteField("key", "user/eric/MyPicture.jpg"))
+			if withAccessKeyID {
+				assert.NoError(t, mw.WriteField("AWSAccessKeyId", "AKIAIOSFODNN7EXAMPLE"))
+			}
+			assert.NoError(t, mw.WriteField("Policy", "eyAiZXhwaXJhdGlvbiI6ICIyMDA3LTEyLTAxVDEyOjAwOjAwLjAwMFoiLAogICJjb25kaXRpb25zIjogWwogICAgeyJidWNrZXQiOiAiam9obnNtaXRoIn0sCiAgICBbInN0YXJ0cy13aXRoIiwgIiRrZXkiLCAidXNlci9lcmljLyJdLAogICAgeyJhY2wiOiAicHVibGljLXJlYWQifSwKICAgIHsic3VjY2Vzc19hY3Rpb25fcmVkaXJlY3QiOiAiaHR0cDovL2pvaG5zbWl0aC5zMy5hbWF6b25hd3MuY29tL3N1Y2Nlc3NmdWxfdXBsb2FkLmh0bWwifSwKICAgIFsic3RhcnRzLXdpdGgiLCAiJENvbnRlbnQtVHlwZSIsICJpbWFnZS8iXSwKICAgIHsieC1hbXotbWV0YS11dWlkIjogIjE0MzY1MTIzNjUxMjc0In0sCiAgICBbInN0YXJ0cy13aXRoIiwgIiR4LWFtei1tZXRhLXRhZyIsICIiXQogIF0KfQo="))
+
+			_, err := mw.CreateFormFile("file", "MyFilename.jpg")
+			assert.NoError(t, err)
+
+			assert.NoError(t, mw.Close())
+
+			req := httptest.NewRequest(http.MethodPost, "http://johnsmith.s3.amazonaws.com/", body)
+			req.Header.Set("Content-Type", mw.FormDataContentType())
+
+			v2 := newV2(provider3, time.Now)
+
+			_, err = v2.Verify(req, "johnsmith")
+			assert.Error(t, err)
+			assert.Equal(t, withAccessKeyID, errors.Is(err, ErrInvalidArgument))
+		}
+	})
 }
