@@ -6,7 +6,6 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"hash"
-	"io"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -149,13 +148,6 @@ func calculateSignatureV4(data signatureV4Data, secretAccessKey string) signatur
 	hex.NewEncoder(b).Write(data.digest) //nolint:errcheck
 
 	return b.Sum()
-}
-
-func reuseBuffer(buf []byte, size int) ([]byte, error) {
-	if cap(buf) < size {
-		return nil, io.ErrShortBuffer
-	}
-	return buf[:size], nil
 }
 
 func sha256Hash(data []byte) []byte {

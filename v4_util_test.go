@@ -94,24 +94,6 @@ func TestCalculateSignatureV4(t *testing.T) {
 	})
 }
 
-func TestReuseBuffer(t *testing.T) {
-	buf := make([]byte, 2)
-	{
-		b, err := reuseBuffer(buf, 1)
-		assert.NoError(t, err)
-		assert.Equal(t, 1, len(b))
-	}
-	{
-		b, err := reuseBuffer(buf, 2)
-		assert.NoError(t, err)
-		assert.Equal(t, buf, b)
-	}
-	{
-		_, err := reuseBuffer(buf, 3)
-		assert.Error(t, err)
-	}
-}
-
 func TestSHA256Hash(t *testing.T) {
 	const (
 		hashZero = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
