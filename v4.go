@@ -94,15 +94,24 @@ type v4Reader struct {
 	chunkSHA256            hash.Hash
 	chunkPreviousSignature signatureV4
 	chunkExpectedSignature signatureV4
+
+	scratch []byte
+}
+
+func (r *v4Reader) reuseBuffer(buf []byte, size int) []byte {
+	if cap(r.scratch) < size {
+		if len(buf) >= size {
+			return buf[:size]
+		}
+		r.scratch = make([]byte, size)
+	}
+	return r.scratch[:size]
 }
 
 func (r *v4Reader) consumeLF(buf []byte) error {
-	buf, err := reuseBuffer(buf, 1)
-	if err != nil {
-		return err
-	}
+	buf = r.reuseBuffer(buf, 1)
 
-	if _, err = io.ReadFull(r.r, buf); err != nil {
+	if _, err := io.ReadFull(r.r, buf); err != nil {
 		return err
 	}
 
@@ -114,12 +123,9 @@ func (r *v4Reader) consumeLF(buf []byte) error {
 }
 
 func (r *v4Reader) consumeCRLF(buf []byte) error {
-	buf, err := reuseBuffer(buf, 2)
-	if err != nil {
-		return err
-	}
+	buf = r.reuseBuffer(buf, 2)
 
-	if _, err = io.ReadFull(r.r, buf); err != nil {
+	if _, err := io.ReadFull(r.r, buf); err != nil {
 		return err
 	}
 
@@ -136,14 +142,11 @@ func (r *v4Reader) readChunkLength(buf []byte) (int64, error) {
 		separatorFound bool
 	)
 
-	buf, err := reuseBuffer(buf, 1)
-	if err != nil {
-		return 0, err
-	}
+	buf = r.reuseBuffer(buf, 1)
 
 Loop:
 	for i := 0; i < len(chunkMaxLengthEncoded) && !separatorFound; i++ {
-		if _, err = io.ReadFull(r.r, buf); err != nil {
+		if _, err := io.ReadFull(r.r, buf); err != nil {
 			return 0, err
 		}
 
@@ -153,7 +156,7 @@ Loop:
 				return 0, ErrInvalidRequest
 			}
 
-			if err = r.consumeLF(buf); err != nil {
+			if err := r.consumeLF(buf); err != nil {
 				return 0, err
 			}
 
@@ -184,12 +187,9 @@ Loop:
 }
 
 func (r *v4Reader) readChunkSignature(prefix string, buf []byte) (signatureV4, error) {
-	buf, err := reuseBuffer(buf, len(prefix)+signatureV4EncodedLength)
-	if err != nil {
-		return nil, err
-	}
+	buf = r.reuseBuffer(buf, len(prefix)+signatureV4EncodedLength)
 
-	if _, err = io.ReadFull(r.r, buf); err != nil {
+	if _, err := io.ReadFull(r.r, buf); err != nil {
 		return nil, err
 	}
 
@@ -304,10 +304,7 @@ func (r *v4Reader) readChunkTrailer(buf []byte) error {
 		trailerMaxLength += chunkTrailingSignatureLineMaxLength
 	}
 
-	buf, err := reuseBuffer(buf, trailerMaxLength)
-	if err != nil {
-		return err
-	}
+	buf = r.reuseBuffer(buf, trailerMaxLength)
 
 	// Read up to the maximum possible length of a valid trailer here because the trailer chunk's
 	// length isn't known upfront. This is safe because any data after the trailer's CRLF is ignored.
