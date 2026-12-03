@@ -1279,7 +1279,25 @@ func (v4 *V4[T]) verifyPost(ctx context.Context, form PostForm) (v4VerifiedData[
 	}, nil
 }
 
+// requireXAmzContentSHA256 fails for a SigV4 request without X-Amz-Content-Sha256. Like S3, it's
+// checked before the date and the rest of the Authorization header.
+func requireXAmzContentSHA256(headers http.Header) error {
+	rawAlgorithm, _, ok := strings.Cut(headers.Get(headerAuthorization), " ")
+	if !ok || len(headers.Values(headerXAmzContentSha256)) > 0 {
+		return nil
+	}
+	switch rawAlgorithm {
+	case v4SigningAlgorithmPrefix + algorithmHMACSHA256.String(), v4SigningAlgorithmPrefix + algorithmECDSAP256SHA256.String():
+		return nestError(ErrInvalidRequest, "%w", ErrMissingXAmzContentSHA256)
+	}
+	return nil
+}
+
 func (v4 *V4[T]) verify(r *http.Request) (v4VerifiedData[T], error) {
+	if err := requireXAmzContentSHA256(r.Header); err != nil {
+		return v4VerifiedData[T]{}, err
+	}
+
 	rawDate, parsedDateTime, err := v4.parseTime(r.Header)
 	if err != nil {
 		return v4VerifiedData[T]{}, err
@@ -1298,13 +1316,6 @@ func (v4 *V4[T]) verify(r *http.Request) (v4VerifiedData[T], error) {
 	}
 
 	rawXAmzContentSHA256 := r.Header.Get(headerXAmzContentSha256)
-	if rawXAmzContentSHA256 == "" {
-		return v4VerifiedData[T]{}, nestError(
-			ErrMissingSecurityHeader,
-			"the %s header is missing", headerXAmzContentSha256,
-		)
-	}
-
 	options, err := v4.parseXAmzContentSHA256(rawXAmzContentSHA256, r.Header)
 	if err != nil {
 		return v4VerifiedData[T]{}, err

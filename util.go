@@ -73,6 +73,9 @@ var (
 	ErrMissingPOSTPolicy = errors.New("the Policy form field is missing")
 	// ErrMissingSecurityHeader indicates the MissingSecurityHeader error code.
 	ErrMissingSecurityHeader = errors.New("your request is missing a required header")
+	// ErrMissingXAmzContentSHA256 indicates that a request signed with an Authorization header has
+	// no X-Amz-Content-Sha256 header. It's nested in ErrInvalidRequest.
+	ErrMissingXAmzContentSHA256 = errors.New("the x-amz-content-sha256 header is missing")
 	// ErrNegativePresignedExpiration indicates that the expiration provided in a presigned URL is negative integer.
 	ErrNegativePresignedExpiration = errors.New("the X-Amz-Expires query parameter is negative")
 	// ErrNotImplemented indicates the NotImplemented error code.

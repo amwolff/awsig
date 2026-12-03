@@ -1106,6 +1106,52 @@ func testV4[T VerifiedRequest[exampleAuthData]](t *testing.T, newV4 func(Credent
 		}
 	})
 
+	t.Run("missing X-Amz-Content-Sha256", func(t *testing.T) {
+		const authorization = "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request,SignedHeaders=host;range;x-amz-content-sha256;x-amz-date,Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41"
+
+		// S3 reports the missing header before the date and every part of the Authorization header
+		// after the algorithm.
+		for _, tt := range []struct {
+			name          string
+			authorization string
+			modify        func(h http.Header)
+			expectedErr   error
+		}{
+			{name: "otherwise valid", expectedErr: ErrMissingXAmzContentSHA256},
+			{name: "no date", modify: func(h http.Header) { h.Del("x-amz-date") }, expectedErr: ErrMissingXAmzContentSHA256},
+			{name: "skewed date", modify: func(h http.Header) { h.Set("x-amz-date", "20130523T000000Z") }, expectedErr: ErrMissingXAmzContentSHA256},
+			{name: "malformed credential", authorization: strings.Replace(authorization, "/us-east-1/s3/aws4_request", "", 1), expectedErr: ErrMissingXAmzContentSHA256},
+			{name: "host not signed", authorization: strings.Replace(authorization, "host;", "", 1), expectedErr: ErrMissingXAmzContentSHA256},
+			{name: "no signature", authorization: authorization[:strings.Index(authorization, ",Signature=")], expectedErr: ErrMissingXAmzContentSHA256},
+			{name: "unsigned header", modify: func(h http.Header) { h.Set("x-amz-meta-foo", "bar") }, expectedErr: ErrMissingXAmzContentSHA256},
+			{name: "ECDSA algorithm", authorization: strings.Replace(authorization, "HMAC-SHA256", "ECDSA-P256-SHA256", 1), expectedErr: ErrMissingXAmzContentSHA256},
+			{name: "two spaces after the algorithm", authorization: strings.Replace(authorization, " ", "  ", 1), expectedErr: ErrMissingXAmzContentSHA256},
+			{name: "no space after the algorithm", authorization: "AWS4-HMAC-SHA256", expectedErr: ErrAuthorizationHeaderMalformed},
+			{name: "unknown algorithm", authorization: strings.Replace(authorization, "HMAC-SHA256", "HMAC-SHA1", 1), expectedErr: ErrUnsupportedSignature},
+			{name: "empty value", modify: func(h http.Header) { h.Set("x-amz-content-sha256", "") }, expectedErr: ErrInvalidXAmzContentSHA256},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				req := httptest.NewRequest(http.MethodGet, "https://examplebucket.s3.amazonaws.com/test.txt", nil)
+				req.Header.Add("Authorization", authorization)
+				if tt.authorization != "" {
+					req.Header.Set("Authorization", tt.authorization)
+				}
+				req.Header.Add("Range", "bytes=0-9")
+				req.Header.Add("x-amz-date", "20130524T000000Z")
+				if tt.modify != nil {
+					tt.modify(req.Header)
+				}
+
+				_, err := v4.Verify(req, "")
+				assert.That(t, errors.Is(err, tt.expectedErr))
+				if tt.expectedErr == ErrMissingXAmzContentSHA256 {
+					assert.That(t, errors.Is(err, ErrInvalidRequest))
+					assert.That(t, !errors.Is(err, ErrMissingSecurityHeader))
+				}
+			})
+		}
+	})
+
 	t.Run("presigned with malformed credential", func(t *testing.T) {
 		for _, tc := range []struct{ name, credential string }{
 			{"garbage", "garbage"},
