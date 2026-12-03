@@ -12,7 +12,6 @@ import (
 	"maps"
 	"mime"
 	"net/http"
-	"net/textproto"
 	"net/url"
 	"slices"
 	"strconv"
@@ -846,7 +845,14 @@ func (v4 *V4[T]) parseCredential(rawCredential string, expectedDate time.Time, s
 	}, nil
 }
 
-func (v4 *V4[T]) parseSignedHeaders(rawSignedHeaders string, actualHeaders http.Header, skipPrefixCheck bool) ([]string, error) {
+func headerValues(r *http.Request, name string) []string {
+	if name == headerTransferEncoding {
+		return r.TransferEncoding
+	}
+	return r.Header.Values(name)
+}
+
+func (v4 *V4[T]) parseSignedHeaders(rawSignedHeaders string, r *http.Request, skipPrefixCheck bool) ([]string, error) {
 	if !skipPrefixCheck {
 		rawSignedHeaders = trimSpaceLeft(rawSignedHeaders) // SDKs such as AWS SDK for Go add space here
 		if !strings.HasPrefix(rawSignedHeaders, v4AuthorizationHeaderSignedHeadersPrefix) {
@@ -881,7 +887,7 @@ func (v4 *V4[T]) parseSignedHeaders(rawSignedHeaders string, actualHeaders http.
 
 		if header == headerHost {
 			hostFound = true
-		} else if _, ok := actualHeaders[textproto.CanonicalMIMEHeaderKey(header)]; !ok {
+		} else if len(headerValues(r, header)) == 0 {
 			return nil, nestError(
 				ErrMissingSecurityHeader,
 				"the %s signed header is not present in the request", header,
@@ -898,7 +904,7 @@ func (v4 *V4[T]) parseSignedHeaders(rawSignedHeaders string, actualHeaders http.
 		)
 	}
 
-	for key := range actualHeaders {
+	for key := range r.Header {
 		if strings.EqualFold(key, headerXAmzContentSha256) {
 			continue
 		}
@@ -953,7 +959,7 @@ type v4ParsedAuthorization struct {
 	signature     signatureV4
 }
 
-func (v4 *V4[T]) parseAuthorization(rawAuthorization string, expectedDate time.Time, headers http.Header) (v4ParsedAuthorization, error) {
+func (v4 *V4[T]) parseAuthorization(rawAuthorization string, expectedDate time.Time, r *http.Request) (v4ParsedAuthorization, error) {
 	rawAlgorithm, afterAlgorithm, ok := strings.Cut(rawAuthorization, " ")
 	if !ok {
 		return v4ParsedAuthorization{}, nestError(
@@ -981,7 +987,7 @@ func (v4 *V4[T]) parseAuthorization(rawAuthorization string, expectedDate time.T
 		return v4ParsedAuthorization{}, err
 	}
 
-	signedHeaders, err := v4.parseSignedHeaders(pairs[1], headers, false)
+	signedHeaders, err := v4.parseSignedHeaders(pairs[1], r, false)
 	if err != nil {
 		return v4ParsedAuthorization{}, err
 	}
@@ -999,7 +1005,7 @@ func (v4 *V4[T]) parseAuthorization(rawAuthorization string, expectedDate time.T
 	}, nil
 }
 
-func (v4 *V4[T]) parseAuthorizationFromQuery(query url.Values, expectedDate time.Time, headers http.Header) (v4ParsedAuthorization, error) {
+func (v4 *V4[T]) parseAuthorizationFromQuery(query url.Values, expectedDate time.Time, r *http.Request) (v4ParsedAuthorization, error) {
 	signingAlgo, err := v4.parseSigningAlgo(query.Get(queryXAmzAlgorithm))
 	if err != nil {
 		return v4ParsedAuthorization{}, err
@@ -1010,7 +1016,7 @@ func (v4 *V4[T]) parseAuthorizationFromQuery(query url.Values, expectedDate time
 		return v4ParsedAuthorization{}, err
 	}
 
-	signedHeaders, err := v4.parseSignedHeaders(query.Get(queryXAmzSignedHeaders), headers, true)
+	signedHeaders, err := v4.parseSignedHeaders(query.Get(queryXAmzSignedHeaders), r, true)
 	if err != nil {
 		return v4ParsedAuthorization{}, err
 	}
@@ -1180,7 +1186,7 @@ func (v4 *V4[T]) canonicalRequestHash(r *http.Request, query url.Values, signedH
 		}
 		b.WriteString(name)
 		b.WriteByte(':')
-		for i, v := range r.Header.Values(name) {
+		for i, v := range headerValues(r, name) {
 			if i > 0 {
 				b.WriteByte(',')
 			}
@@ -1292,7 +1298,7 @@ func (v4 *V4[T]) verify(r *http.Request) (v4VerifiedData[T], error) {
 		return v4VerifiedData[T]{}, ErrRequestTimeTooSkewed
 	}
 
-	authorization, err := v4.parseAuthorization(r.Header.Get(headerAuthorization), parsedDateTime, r.Header)
+	authorization, err := v4.parseAuthorization(r.Header.Get(headerAuthorization), parsedDateTime, r)
 	if err != nil {
 		return v4VerifiedData[T]{}, err
 	}
@@ -1366,7 +1372,7 @@ func (v4 *V4[T]) verifyPresigned(r *http.Request, query url.Values) (v4VerifiedD
 		return v4VerifiedData[T]{}, ErrRequestExpired
 	}
 
-	authorization, err := v4.parseAuthorizationFromQuery(query, parsedDateTime, r.Header)
+	authorization, err := v4.parseAuthorizationFromQuery(query, parsedDateTime, r)
 	if err != nil {
 		return v4VerifiedData[T]{}, err
 	}
