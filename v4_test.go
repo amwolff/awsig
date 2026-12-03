@@ -1,11 +1,8 @@
 package awsig
 
 import (
-	"bufio"
 	"bytes"
-	"crypto/hmac"
 	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -1104,6 +1101,35 @@ func testV4[T VerifiedRequest[exampleAuthData]](t *testing.T, newV4 func(Credent
 			})
 		}
 	})
+
+	t.Run("signed Transfer-Encoding", func(t *testing.T) {
+		// Go's HTTP server moves Transfer-Encoding from Header to
+		// TransferEncoding. The AWS CLI v1 signs it on aws-chunked
+		// uploads with a checksum trailer.
+		newRequest := func(transferEncoding []string) *http.Request {
+			req := httptest.NewRequest(http.MethodPut, "https://examplebucket.s3.amazonaws.com/test.txt", strings.NewReader(putContent))
+			req.TransferEncoding = transferEncoding
+			req.Header.Add("Authorization", "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request,SignedHeaders=host;transfer-encoding;x-amz-content-sha256;x-amz-date,Signature=84be3bbea0e589bb34a0f4eff9a3f67adab8cf03e3b76927642ace564f9fb305")
+			req.Header.Add("x-amz-content-sha256", putContentSHA256)
+			req.Header.Add("x-amz-date", "20130524T000000Z")
+			return req
+		}
+		t.Run("sent", func(t *testing.T) {
+			vr, err := v4.Verify(newRequest([]string{"chunked"}), "")
+			assert.NoError(t, err)
+
+			r, err := vr.Reader()
+			assert.NoError(t, err)
+
+			b, err := io.ReadAll(r)
+			assert.NoError(t, err)
+			assert.Equal(t, putContent, string(b))
+		})
+		t.Run("not sent", func(t *testing.T) {
+			_, err := v4.Verify(newRequest(nil), "")
+			assert.That(t, errors.Is(err, ErrMissingSecurityHeader))
+		})
+	})
 }
 
 func TestCanonicalQuery(t *testing.T) {
@@ -1121,7 +1147,7 @@ func TestCanonicalQuery(t *testing.T) {
 		t.Run(tc.query, func(t *testing.T) {
 			r := httptest.NewRequest("GET", "https://example.com/?"+tc.query, nil)
 			query := r.URL.Query()
-			got := v.canonicalRequestHash(r, r.Header, query, []string{"host"}, unsignedPayload)
+			got := v.canonicalRequestHash(r, query, []string{"host"}, unsignedPayload)
 			want := sha256Hash([]byte("GET\n/\n" + tc.want + "\nhost:example.com\n\nhost\nUNSIGNED-PAYLOAD"))
 			assert.Equal(t, want, got)
 			// Sorting the values must not reorder the caller's query.
@@ -1152,54 +1178,10 @@ func TestCanonicalHeaders(t *testing.T) {
 				r.Header.Add("X-Amz-Meta-Test", v)
 			}
 			original := r.Header.Clone()
-			got := v.canonicalRequestHash(r, r.Header, nil, []string{"host", "x-amz-meta-test"}, unsignedPayload)
+			got := v.canonicalRequestHash(r, nil, []string{"host", "x-amz-meta-test"}, unsignedPayload)
 			want := sha256Hash([]byte("GET\n/\n\nhost:example.com\nx-amz-meta-test:" + tc.want + "\n\nhost;x-amz-meta-test\nUNSIGNED-PAYLOAD"))
 			assert.Equal(t, want, got)
 			assert.DeepEqual(t, original, r.Header)
 		})
 	}
-}
-
-// TestV4SignedTransferEncoding checks a request that signs Transfer-Encoding, like the AWS CLI v1
-// sending an aws-chunked body with a trailer, as Go's HTTP server parses it: with the header moved
-// to r.TransferEncoding.
-func TestV4SignedTransferEncoding(t *testing.T) {
-	const (
-		accessKeyID     = "AKIAIOSFODNN7EXAMPLE"
-		secretAccessKey = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
-		dateTime        = "20130524T000000Z"
-		scope           = "20130524/us-east-1/s3/aws4_request"
-		signedHeaders   = "host;transfer-encoding;x-amz-content-sha256;x-amz-date"
-	)
-	canonicalRequest := "PUT\n/bucket/key\n\n" +
-		"host:example.com\ntransfer-encoding:chunked\nx-amz-content-sha256:UNSIGNED-PAYLOAD\nx-amz-date:" + dateTime + "\n\n" +
-		signedHeaders + "\nUNSIGNED-PAYLOAD"
-	digest := sha256.Sum256([]byte(canonicalRequest))
-	stringToSign := "AWS4-HMAC-SHA256\n" + dateTime + "\n" + scope + "\n" + hex.EncodeToString(digest[:])
-	key := []byte("AWS4" + secretAccessKey)
-	for _, part := range []string{"20130524", "us-east-1", "s3", "aws4_request", stringToSign} {
-		mac := hmac.New(sha256.New, key)
-		mac.Write([]byte(part))
-		key = mac.Sum(nil)
-	}
-
-	raw := "PUT /bucket/key HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: chunked\r\n" +
-		"X-Amz-Content-Sha256: UNSIGNED-PAYLOAD\r\nX-Amz-Date: " + dateTime + "\r\n" +
-		"Authorization: AWS4-HMAC-SHA256 Credential=" + accessKeyID + "/" + scope + ",SignedHeaders=" + signedHeaders + ",Signature=" + hex.EncodeToString(key) + "\r\n" +
-		"\r\n5\r\nhello\r\n0\r\n\r\n"
-	r, err := http.ReadRequest(bufio.NewReader(strings.NewReader(raw)))
-	assert.NoError(t, err)
-	assert.Equal(t, "", r.Header.Get("Transfer-Encoding"))
-
-	v := NewV4(simpleCredentialsProvider{accessKeyID: accessKeyID, secretAccessKey: secretAccessKey}, V4Config{Region: "us-east-1", Service: "s3"})
-	v.now = dummyNow(2013, time.May, 24, 0, 0, 0)
-	vr, err := v.Verify(r)
-	assert.NoError(t, err)
-	rd, err := vr.Reader()
-	assert.NoError(t, err)
-	body, err := io.ReadAll(rd)
-	assert.NoError(t, err)
-	assert.Equal(t, "hello", string(body))
-	// The request's own headers are left alone.
-	assert.Equal(t, "", r.Header.Get("Transfer-Encoding"))
 }

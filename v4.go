@@ -12,7 +12,6 @@ import (
 	"maps"
 	"mime"
 	"net/http"
-	"net/textproto"
 	"net/url"
 	"slices"
 	"strconv"
@@ -846,7 +845,17 @@ func (v4 *V4[T]) parseCredential(rawCredential string, expectedDate time.Time, s
 	}, nil
 }
 
-func (v4 *V4[T]) parseSignedHeaders(rawSignedHeaders string, actualHeaders http.Header, skipPrefixCheck bool) ([]string, error) {
+// headerValues returns the values of the named header. Go's HTTP server moves Transfer-Encoding from
+// r.Header to r.TransferEncoding, but clients sign it, such as the AWS CLI v1 sending an aws-chunked
+// body with a trailer.
+func headerValues(r *http.Request, name string) []string {
+	if name == headerTransferEncoding {
+		return r.TransferEncoding
+	}
+	return r.Header.Values(name)
+}
+
+func (v4 *V4[T]) parseSignedHeaders(rawSignedHeaders string, r *http.Request, skipPrefixCheck bool) ([]string, error) {
 	if !skipPrefixCheck {
 		rawSignedHeaders = trimSpaceLeft(rawSignedHeaders) // SDKs such as AWS SDK for Go add space here
 		if !strings.HasPrefix(rawSignedHeaders, v4AuthorizationHeaderSignedHeadersPrefix) {
@@ -881,7 +890,7 @@ func (v4 *V4[T]) parseSignedHeaders(rawSignedHeaders string, actualHeaders http.
 
 		if header == headerHost {
 			hostFound = true
-		} else if _, ok := actualHeaders[textproto.CanonicalMIMEHeaderKey(header)]; !ok {
+		} else if len(headerValues(r, header)) == 0 {
 			return nil, nestError(
 				ErrMissingSecurityHeader,
 				"the %s signed header is not present in the request", header,
@@ -898,7 +907,7 @@ func (v4 *V4[T]) parseSignedHeaders(rawSignedHeaders string, actualHeaders http.
 		)
 	}
 
-	for key := range actualHeaders {
+	for key := range r.Header {
 		if strings.EqualFold(key, headerXAmzContentSha256) {
 			continue
 		}
@@ -953,7 +962,7 @@ type v4ParsedAuthorization struct {
 	signature     signatureV4
 }
 
-func (v4 *V4[T]) parseAuthorization(rawAuthorization string, expectedDate time.Time, headers http.Header) (v4ParsedAuthorization, error) {
+func (v4 *V4[T]) parseAuthorization(rawAuthorization string, expectedDate time.Time, r *http.Request) (v4ParsedAuthorization, error) {
 	rawAlgorithm, afterAlgorithm, ok := strings.Cut(rawAuthorization, " ")
 	if !ok {
 		return v4ParsedAuthorization{}, nestError(
@@ -981,7 +990,7 @@ func (v4 *V4[T]) parseAuthorization(rawAuthorization string, expectedDate time.T
 		return v4ParsedAuthorization{}, err
 	}
 
-	signedHeaders, err := v4.parseSignedHeaders(pairs[1], headers, false)
+	signedHeaders, err := v4.parseSignedHeaders(pairs[1], r, false)
 	if err != nil {
 		return v4ParsedAuthorization{}, err
 	}
@@ -999,7 +1008,7 @@ func (v4 *V4[T]) parseAuthorization(rawAuthorization string, expectedDate time.T
 	}, nil
 }
 
-func (v4 *V4[T]) parseAuthorizationFromQuery(query url.Values, expectedDate time.Time, headers http.Header) (v4ParsedAuthorization, error) {
+func (v4 *V4[T]) parseAuthorizationFromQuery(query url.Values, expectedDate time.Time, r *http.Request) (v4ParsedAuthorization, error) {
 	signingAlgo, err := v4.parseSigningAlgo(query.Get(queryXAmzAlgorithm))
 	if err != nil {
 		return v4ParsedAuthorization{}, err
@@ -1010,7 +1019,7 @@ func (v4 *V4[T]) parseAuthorizationFromQuery(query url.Values, expectedDate time
 		return v4ParsedAuthorization{}, err
 	}
 
-	signedHeaders, err := v4.parseSignedHeaders(query.Get(queryXAmzSignedHeaders), headers, true)
+	signedHeaders, err := v4.parseSignedHeaders(query.Get(queryXAmzSignedHeaders), r, true)
 	if err != nil {
 		return v4ParsedAuthorization{}, err
 	}
@@ -1133,7 +1142,7 @@ func (v4 *V4[T]) parsePresignedXAmzContentSHA256(rawXAmzContentSHA256 string) pa
 	return parsedXAmzContentSHA256{sumRequest: sumRequest}
 }
 
-func (v4 *V4[T]) canonicalRequestHash(r *http.Request, headers http.Header, query url.Values, signedHeaders []string, hashedPayload string) []byte {
+func (v4 *V4[T]) canonicalRequestHash(r *http.Request, query url.Values, signedHeaders []string, hashedPayload string) []byte {
 	b := newHashBuilder(sha256.New)
 
 	// http verb
@@ -1180,7 +1189,7 @@ func (v4 *V4[T]) canonicalRequestHash(r *http.Request, headers http.Header, quer
 		}
 		b.WriteString(name)
 		b.WriteByte(':')
-		for i, v := range headers.Values(name) {
+		for i, v := range headerValues(r, name) {
 			if i > 0 {
 				b.WriteByte(',')
 			}
@@ -1279,22 +1288,8 @@ func (v4 *V4[T]) verifyPost(ctx context.Context, form PostForm) (v4VerifiedData[
 	}, nil
 }
 
-// requestHeaders returns the headers of r as the client sent them. Go's HTTP server moves
-// Transfer-Encoding from the headers to r.TransferEncoding, but clients sign it, such as the AWS
-// CLI v1 sending an aws-chunked body with a trailer.
-func requestHeaders(r *http.Request) http.Header {
-	if len(r.TransferEncoding) == 0 || r.Header.Get(headerTransferEncoding) != "" {
-		return r.Header
-	}
-	headers := r.Header.Clone()
-	headers.Set(headerTransferEncoding, strings.Join(r.TransferEncoding, ","))
-	return headers
-}
-
 func (v4 *V4[T]) verify(r *http.Request) (v4VerifiedData[T], error) {
-	headers := requestHeaders(r)
-
-	rawDate, parsedDateTime, err := v4.parseTime(headers)
+	rawDate, parsedDateTime, err := v4.parseTime(r.Header)
 	if err != nil {
 		return v4VerifiedData[T]{}, err
 	}
@@ -1306,12 +1301,12 @@ func (v4 *V4[T]) verify(r *http.Request) (v4VerifiedData[T], error) {
 		return v4VerifiedData[T]{}, ErrRequestTimeTooSkewed
 	}
 
-	authorization, err := v4.parseAuthorization(headers.Get(headerAuthorization), parsedDateTime, headers)
+	authorization, err := v4.parseAuthorization(r.Header.Get(headerAuthorization), parsedDateTime, r)
 	if err != nil {
 		return v4VerifiedData[T]{}, err
 	}
 
-	rawXAmzContentSHA256 := headers.Get(headerXAmzContentSha256)
+	rawXAmzContentSHA256 := r.Header.Get(headerXAmzContentSha256)
 	if rawXAmzContentSHA256 == "" {
 		return v4VerifiedData[T]{}, nestError(
 			ErrMissingSecurityHeader,
@@ -1319,7 +1314,7 @@ func (v4 *V4[T]) verify(r *http.Request) (v4VerifiedData[T], error) {
 		)
 	}
 
-	options, err := v4.parseXAmzContentSHA256(rawXAmzContentSHA256, headers)
+	options, err := v4.parseXAmzContentSHA256(rawXAmzContentSHA256, r.Header)
 	if err != nil {
 		return v4VerifiedData[T]{}, err
 	}
@@ -1329,7 +1324,7 @@ func (v4 *V4[T]) verify(r *http.Request) (v4VerifiedData[T], error) {
 		return v4VerifiedData[T]{}, err
 	}
 
-	canonicalRequestHash := v4.canonicalRequestHash(r, headers, r.URL.Query(), authorization.signedHeaders, rawXAmzContentSHA256)
+	canonicalRequestHash := v4.canonicalRequestHash(r, r.URL.Query(), authorization.signedHeaders, rawXAmzContentSHA256)
 
 	signature := calculateSignatureV4(signatureV4Data{
 		algorithm:       authorization.signingAlgo,
@@ -1355,8 +1350,6 @@ func (v4 *V4[T]) verify(r *http.Request) (v4VerifiedData[T], error) {
 }
 
 func (v4 *V4[T]) verifyPresigned(r *http.Request, query url.Values) (v4VerifiedData[T], error) {
-	headers := requestHeaders(r)
-
 	expires, err := strconv.ParseInt(query.Get(queryXAmzExpires), 10, 64)
 	if err != nil {
 		return v4VerifiedData[T]{}, ErrInvalidPresignedExpiration
@@ -1382,7 +1375,7 @@ func (v4 *V4[T]) verifyPresigned(r *http.Request, query url.Values) (v4VerifiedD
 		return v4VerifiedData[T]{}, ErrRequestExpired
 	}
 
-	authorization, err := v4.parseAuthorizationFromQuery(query, parsedDateTime, headers)
+	authorization, err := v4.parseAuthorizationFromQuery(query, parsedDateTime, r)
 	if err != nil {
 		return v4VerifiedData[T]{}, err
 	}
@@ -1392,14 +1385,14 @@ func (v4 *V4[T]) verifyPresigned(r *http.Request, query url.Values) (v4VerifiedD
 		return v4VerifiedData[T]{}, err
 	}
 
-	rawXAmzContentSHA256 := headers.Get(headerXAmzContentSha256)
+	rawXAmzContentSHA256 := r.Header.Get(headerXAmzContentSha256)
 	if rawXAmzContentSHA256 == "" {
 		rawXAmzContentSHA256 = unsignedPayload
 	}
 	options := v4.parsePresignedXAmzContentSHA256(rawXAmzContentSHA256)
 
 	query.Del(queryXAmzSignature)
-	canonicalRequestHash := v4.canonicalRequestHash(r, headers, query, authorization.signedHeaders, rawXAmzContentSHA256)
+	canonicalRequestHash := v4.canonicalRequestHash(r, query, authorization.signedHeaders, rawXAmzContentSHA256)
 
 	signature := calculateSignatureV4(signatureV4Data{
 		algorithm:       authorization.signingAlgo,
