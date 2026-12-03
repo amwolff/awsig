@@ -337,13 +337,5 @@ func decodeChecksum(a ChecksumAlgorithm, v []byte) ([]byte, error) {
 }
 
 func decodeChecksumString(a ChecksumAlgorithm, v string) ([]byte, error) {
-	if err := testChecksumLen(a, []byte(v)); err != nil {
-		return nil, err
-	}
-	switch a {
-	case algorithmHashedPayload:
-		return hex.DecodeString(v)
-	default:
-		return base64.StdEncoding.DecodeString(v)
-	}
+	return decodeChecksum(a, []byte(v))
 }

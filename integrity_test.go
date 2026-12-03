@@ -55,6 +55,44 @@ func TestIntegrityReader(t *testing.T) {
 	}, actual)
 }
 
+func TestNewChecksumRequest(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		algorithm ChecksumAlgorithm
+		value     string
+		valid     bool
+	}{
+		{"crc32", AlgorithmCRC32, "AMHftQ==", true},
+		{"md5", AlgorithmMD5, "Nes7WPo4rXl6qJFE9UGZww==", true},
+		{"sha1", AlgorithmSHA1, "kCwbMV39/ST8gj+3T1hnHpxuz6Y=", true},
+		{"sha256", AlgorithmSHA256, "HD+Vir2FxUkFyX/o4GKP52SVcRlion2q40AzeBSG2gA=", true},
+		{"hashed payload", algorithmHashedPayload, "1c3f958abd85c54905c97fe8e0628fe76495711962a27daae34033781486da00", true},
+
+		// The encoded length is right, but S3 refuses these.
+		{"crc32 with non-zero padding bits", AlgorithmCRC32, "AMHftR==", false},
+		{"crc32 of another decoded size", AlgorithmCRC32, "AAAAAAA=", false},
+		{"crc32 without padding", AlgorithmCRC32, "AAAAAAAA", false},
+		{"crc32 with padding in the middle", AlgorithmCRC32, "AA==AAAA", false},
+		{"crc32 in the URL-safe alphabet", AlgorithmCRC32, "-MHftQ==", false},
+		{"md5 with non-zero padding bits", AlgorithmMD5, "Nes7WPo4rXl6qJFE9UGZwx==", false},
+		{"md5 of another decoded size", AlgorithmMD5, "AAAAAAAAAAAAAAAAAAAAAAA=", false},
+		{"sha1 with non-zero padding bits", AlgorithmSHA1, "kCwbMV39/ST8gj+3T1hnHpxuz6Z=", false},
+		{"sha256 with non-zero padding bits", AlgorithmSHA256, "HD+Vir2FxUkFyX/o4GKP52SVcRlion2q40AzeBSG2gB=", false},
+
+		{"empty", AlgorithmCRC32, "", false},
+		{"hashed payload that isn't hex", algorithmHashedPayload, strings.Repeat("z", 64), false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := NewChecksumRequest(tt.algorithm, tt.value)
+			if tt.valid {
+				assert.NoError(t, err)
+			} else {
+				assert.Error(t, err)
+			}
+		})
+	}
+}
+
 func TestChecksumMismatchError(t *testing.T) {
 	ei := expectedIntegrity(map[ChecksumAlgorithm][]byte{
 		AlgorithmCRC32:         {0x00, 0xc1, 0xdf, 0xb5},
