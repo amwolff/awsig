@@ -1119,6 +1119,35 @@ func testV4[T VerifiedRequest[exampleAuthData]](t *testing.T, newV4 func(Credent
 			})
 		}
 	})
+
+	t.Run("signed Transfer-Encoding", func(t *testing.T) {
+		// Go's HTTP server moves Transfer-Encoding from Header to
+		// TransferEncoding. The AWS CLI v1 signs it on aws-chunked
+		// uploads with a checksum trailer.
+		newRequest := func(transferEncoding []string) *http.Request {
+			req := httptest.NewRequest(http.MethodPut, "https://examplebucket.s3.amazonaws.com/test.txt", strings.NewReader(putContent))
+			req.TransferEncoding = transferEncoding
+			req.Header.Add("Authorization", "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request,SignedHeaders=host;transfer-encoding;x-amz-content-sha256;x-amz-date,Signature=84be3bbea0e589bb34a0f4eff9a3f67adab8cf03e3b76927642ace564f9fb305")
+			req.Header.Add("x-amz-content-sha256", putContentSHA256)
+			req.Header.Add("x-amz-date", "20130524T000000Z")
+			return req
+		}
+		t.Run("sent", func(t *testing.T) {
+			vr, err := v4.Verify(newRequest([]string{"chunked"}), "")
+			assert.NoError(t, err)
+
+			r, err := vr.Reader()
+			assert.NoError(t, err)
+
+			b, err := io.ReadAll(r)
+			assert.NoError(t, err)
+			assert.Equal(t, putContent, string(b))
+		})
+		t.Run("not sent", func(t *testing.T) {
+			_, err := v4.Verify(newRequest(nil), "")
+			assert.That(t, errors.Is(err, ErrMissingSecurityHeader))
+		})
+	})
 }
 
 func TestCanonicalQuery(t *testing.T) {
