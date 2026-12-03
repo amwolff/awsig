@@ -89,6 +89,7 @@ type v4Reader struct {
 	decodedContentLength int64
 
 	chunkCount             int
+	chunkLength            int64
 	chunkBytesLeft         int64
 	chunkSHA256            hash.Hash
 	chunkPreviousSignature signatureV4
@@ -107,6 +108,15 @@ func (r *v4Reader) reuseBuffer(buf []byte, size int) []byte {
 	return r.scratch[:size]
 }
 
+// S3 reports these as an incomplete body.
+var (
+	// errMalformedChunk is a malformed aws-chunked size line or line ending.
+	errMalformedChunk = nestError(io.ErrUnexpectedEOF, "the chunk is malformed")
+	// errDecodedLengthMismatch is aws-chunked data of another length than the declared decoded
+	// length.
+	errDecodedLengthMismatch = nestError(io.ErrUnexpectedEOF, "the chunks do not add up to the decoded content length")
+)
+
 func (r *v4Reader) consumeLF(buf []byte) error {
 	buf = r.reuseBuffer(buf, 1)
 
@@ -115,7 +125,7 @@ func (r *v4Reader) consumeLF(buf []byte) error {
 	}
 
 	if buf[0] != lf {
-		return ErrInvalidRequest
+		return errMalformedChunk
 	}
 
 	return nil
@@ -129,7 +139,7 @@ func (r *v4Reader) consumeCRLF(buf []byte) error {
 	}
 
 	if buf[0] != cr || buf[1] != lf {
-		return ErrInvalidRequest
+		return errMalformedChunk
 	}
 
 	return nil
@@ -152,7 +162,7 @@ Loop:
 		switch buf[0] {
 		case cr:
 			if !r.unsigned {
-				return 0, ErrInvalidRequest
+				return 0, errMalformedChunk
 			}
 
 			if err := r.consumeLF(buf); err != nil {
@@ -163,7 +173,7 @@ Loop:
 			break Loop
 		case ';':
 			if r.unsigned {
-				return 0, ErrInvalidRequest
+				return 0, errMalformedChunk
 			}
 
 			separatorFound = true
@@ -174,12 +184,12 @@ Loop:
 	}
 
 	if !separatorFound {
-		return 0, ErrInvalidRequest
+		return 0, errMalformedChunk
 	}
 
 	length, err := strconv.ParseInt(string(rawLength), 16, 64)
 	if err != nil || length < 0 {
-		return 0, ErrInvalidRequest
+		return 0, errMalformedChunk
 	}
 
 	return length, nil
@@ -199,7 +209,14 @@ func (r *v4Reader) readChunkSignature(prefix string, buf []byte) (signatureV4, e
 		return nil, ErrInvalidSignature
 	}
 
-	return signature, r.consumeCRLF(buf)
+	// S3 reads the signature up to the CRLF, so other bytes make it a signature that doesn't match.
+	if err := r.consumeCRLF(buf); errors.Is(err, errMalformedChunk) {
+		return nil, ErrSignatureDoesNotMatch
+	} else if err != nil {
+		return nil, err
+	}
+
+	return signature, nil
 }
 
 func (r *v4Reader) readChunkMeta(buf []byte) (int64, signatureV4, error) {
@@ -415,7 +432,7 @@ func (r *v4Reader) readChunkTrailer(buf []byte) error {
 
 func (r *v4Reader) close(buf []byte) error {
 	if r.decodedContentLength != 0 {
-		return ErrInvalidRequest
+		return errDecodedLengthMismatch
 	}
 
 	if !r.unsigned {
@@ -441,8 +458,11 @@ func (r *v4Reader) close(buf []byte) error {
 			}
 			return err
 		}
-		if err := r.consumeCRLF(buf); !errors.Is(err, io.EOF) { // TODO(amwolff): latch the error?
+		switch _, err := io.ReadFull(r.r, r.reuseBuffer(buf, 1)); { // TODO(amwolff): latch the error?
+		case err == nil:
 			return nestError(io.ErrUnexpectedEOF, "unexpected data after the final chunk")
+		case !errors.Is(err, io.EOF):
+			return err
 		}
 	}
 
@@ -494,9 +514,12 @@ func (r *v4Reader) Read(p []byte) (n int, err error) {
 		if length > chunkMaxLength {
 			return 0, ErrEntityTooLarge
 		}
-		if length < chunkMinLength && r.decodedContentLength > length {
+		// Like S3, a small chunk is refused once another chunk follows it rather than by the
+		// decoded length, which might be wrong.
+		if r.chunkCount > 0 && r.chunkLength < chunkMinLength {
 			return 0, ErrInvalidChunkSize
 		}
+		r.chunkLength = length
 	}
 
 	if int64(len(p)) > r.chunkBytesLeft {
@@ -517,7 +540,7 @@ func (r *v4Reader) Read(p []byte) (n int, err error) {
 	}
 
 	if r.decodedContentLength -= int64(n); r.decodedContentLength < 0 {
-		return n, ErrInvalidRequest
+		return n, errDecodedLengthMismatch
 	}
 
 	if errors.Is(err, io.EOF) {
