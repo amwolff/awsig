@@ -1107,7 +1107,10 @@ func testV4[T VerifiedRequest[exampleAuthData]](t *testing.T, newV4 func(Credent
 	})
 
 	t.Run("missing X-Amz-Content-Sha256", func(t *testing.T) {
-		const authorization = "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request,SignedHeaders=host;range;x-amz-content-sha256;x-amz-date,Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41"
+		const (
+			noSignature   = "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request,SignedHeaders=host;range;x-amz-content-sha256;x-amz-date"
+			authorization = noSignature + ",Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41"
+		)
 
 		// S3 reports the missing header before the date and every part of the Authorization header
 		// after the algorithm.
@@ -1122,7 +1125,7 @@ func testV4[T VerifiedRequest[exampleAuthData]](t *testing.T, newV4 func(Credent
 			{name: "skewed date", modify: func(h http.Header) { h.Set("x-amz-date", "20130523T000000Z") }, expectedErr: ErrMissingXAmzContentSHA256},
 			{name: "malformed credential", authorization: strings.Replace(authorization, "/us-east-1/s3/aws4_request", "", 1), expectedErr: ErrMissingXAmzContentSHA256},
 			{name: "host not signed", authorization: strings.Replace(authorization, "host;", "", 1), expectedErr: ErrMissingXAmzContentSHA256},
-			{name: "no signature", authorization: authorization[:strings.Index(authorization, ",Signature=")], expectedErr: ErrMissingXAmzContentSHA256},
+			{name: "no signature", authorization: noSignature, expectedErr: ErrMissingXAmzContentSHA256},
 			{name: "unsigned header", modify: func(h http.Header) { h.Set("x-amz-meta-foo", "bar") }, expectedErr: ErrMissingXAmzContentSHA256},
 			{name: "ECDSA algorithm", authorization: strings.Replace(authorization, "HMAC-SHA256", "ECDSA-P256-SHA256", 1), expectedErr: ErrMissingXAmzContentSHA256},
 			{name: "two spaces after the algorithm", authorization: strings.Replace(authorization, " ", "  ", 1), expectedErr: ErrMissingXAmzContentSHA256},
