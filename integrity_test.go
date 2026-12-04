@@ -17,13 +17,13 @@ var dataSha256 = []byte{0x1c, 0x3f, 0x95, 0x8a, 0xbd, 0x85, 0xc5, 0x49, 0x05, 0x
 
 func TestIntegrityReader(t *testing.T) {
 	ei := make(expectedIntegrity)
-	assert.NoError(t, ei.setEncodedString(AlgorithmCRC32, "AMHftQ=="))
-	assert.NoError(t, ei.setEncodedString(AlgorithmCRC32C, "L9qeQg=="))
-	assert.NoError(t, ei.setEncodedString(AlgorithmCRC64NVME, "sa/Hm4j1eiw="))
-	assert.NoError(t, ei.setEncodedString(AlgorithmMD5, "Nes7WPo4rXl6qJFE9UGZww=="))
-	assert.NoError(t, ei.setEncodedString(AlgorithmSHA1, "kCwbMV39/ST8gj+3T1hnHpxuz6Y="))
-	assert.NoError(t, ei.setEncodedString(AlgorithmSHA256, "HD+Vir2FxUkFyX/o4GKP52SVcRlion2q40AzeBSG2gA="))
-	assert.NoError(t, ei.setEncodedString(algorithmHashedPayload, "1c3f958abd85c54905c97fe8e0628fe76495711962a27daae34033781486da00"))
+	assert.NoError(t, ei.setEncoded(AlgorithmCRC32, []byte("AMHftQ==")))
+	assert.NoError(t, ei.setEncoded(AlgorithmCRC32C, []byte("L9qeQg==")))
+	assert.NoError(t, ei.setEncoded(AlgorithmCRC64NVME, []byte("sa/Hm4j1eiw=")))
+	assert.NoError(t, ei.setEncoded(AlgorithmMD5, []byte("Nes7WPo4rXl6qJFE9UGZww==")))
+	assert.NoError(t, ei.setEncoded(AlgorithmSHA1, []byte("kCwbMV39/ST8gj+3T1hnHpxuz6Y=")))
+	assert.NoError(t, ei.setEncoded(AlgorithmSHA256, []byte("HD+Vir2FxUkFyX/o4GKP52SVcRlion2q40AzeBSG2gA=")))
+	assert.NoError(t, ei.setEncoded(algorithmHashedPayload, []byte("1c3f958abd85c54905c97fe8e0628fe76495711962a27daae34033781486da00")))
 
 	ir := newIntegrityReader(strings.NewReader(data), []ChecksumAlgorithm{
 		AlgorithmCRC32,

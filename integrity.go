@@ -104,7 +104,7 @@ func NewChecksumRequest(algorithm ChecksumAlgorithm, encodedValue string) (Check
 	if !algorithm.valid() {
 		return ChecksumRequest{}, errors.New("invalid algorithm")
 	}
-	v, err := decodeChecksumString(algorithm, encodedValue)
+	v, err := decodeChecksum(algorithm, []byte(encodedValue))
 	if err != nil {
 		return ChecksumRequest{}, err
 	}
@@ -139,15 +139,6 @@ func (i expectedIntegrity) setDecoded(a ChecksumAlgorithm, value []byte) {
 
 func (i expectedIntegrity) setEncoded(a ChecksumAlgorithm, value []byte) error {
 	v, err := decodeChecksum(a, value)
-	if err != nil {
-		return err
-	}
-	i.setDecoded(a, v)
-	return nil
-}
-
-func (i expectedIntegrity) setEncodedString(a ChecksumAlgorithm, value string) error {
-	v, err := decodeChecksumString(a, value)
 	if err != nil {
 		return err
 	}
@@ -334,8 +325,4 @@ func decodeChecksum(a ChecksumAlgorithm, v []byte) ([]byte, error) {
 		}
 		return dst[:n], err
 	}
-}
-
-func decodeChecksumString(a ChecksumAlgorithm, v string) ([]byte, error) {
-	return decodeChecksum(a, []byte(v))
 }
