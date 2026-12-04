@@ -104,7 +104,7 @@ func NewChecksumRequest(algorithm ChecksumAlgorithm, encodedValue string) (Check
 	if !algorithm.valid() {
 		return ChecksumRequest{}, errors.New("invalid algorithm")
 	}
-	v, err := decodeChecksumString(algorithm, encodedValue)
+	v, err := decodeChecksum(algorithm, []byte(encodedValue))
 	if err != nil {
 		return ChecksumRequest{}, err
 	}
@@ -139,15 +139,6 @@ func (i expectedIntegrity) setDecoded(a ChecksumAlgorithm, value []byte) {
 
 func (i expectedIntegrity) setEncoded(a ChecksumAlgorithm, value []byte) error {
 	v, err := decodeChecksum(a, value)
-	if err != nil {
-		return err
-	}
-	i.setDecoded(a, v)
-	return nil
-}
-
-func (i expectedIntegrity) setEncodedString(a ChecksumAlgorithm, value string) error {
-	v, err := decodeChecksumString(a, value)
 	if err != nil {
 		return err
 	}
@@ -333,17 +324,5 @@ func decodeChecksum(a ChecksumAlgorithm, v []byte) ([]byte, error) {
 			err = fmt.Errorf("invalid decoded length for %s: expected %d, got %d", a, a.size(), n)
 		}
 		return dst[:n], err
-	}
-}
-
-func decodeChecksumString(a ChecksumAlgorithm, v string) ([]byte, error) {
-	if err := testChecksumLen(a, []byte(v)); err != nil {
-		return nil, err
-	}
-	switch a {
-	case algorithmHashedPayload:
-		return hex.DecodeString(v)
-	default:
-		return base64.StdEncoding.DecodeString(v)
 	}
 }
