@@ -75,6 +75,9 @@ var (
 	ErrMissingSecurityHeader = errors.New("your request is missing a required header")
 	// ErrNegativePresignedExpiration indicates that the expiration provided in a presigned URL is negative integer.
 	ErrNegativePresignedExpiration = errors.New("the X-Amz-Expires query parameter is negative")
+	// ErrNoTrailer indicates that a trailing checksum was requested for a request without a
+	// trailer, such as a SigV2 or presigned request. It's nested in ErrInvalidRequest.
+	ErrNoTrailer = errors.New("the request does not have a trailer")
 	// ErrNotImplemented indicates the NotImplemented error code.
 	ErrNotImplemented = errors.New("a header that you provided implies functionality that is not implemented")
 	// ErrPresignedExpirationTooLarge indicates that the expiration provided in a presigned URL is too large.
