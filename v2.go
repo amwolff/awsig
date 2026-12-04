@@ -364,10 +364,15 @@ func (v2 *V2[T]) calculatePostSignature(data, key string) signatureV2 {
 }
 
 func (v2 *V2[T]) verifyPost(ctx context.Context, form PostForm) (v2VerifiedData[T], error) {
-	if !form.Has(querySignature) && form.Has(queryAWSAccessKeyId) {
+	// S3 requires both fields once either is present.
+	if hasSignature := form.Has(querySignature); hasSignature != form.Has(queryAWSAccessKeyId) {
+		missing := querySignature
+		if hasSignature {
+			missing = queryAWSAccessKeyId
+		}
 		return v2VerifiedData[T]{}, nestError(
 			ErrInvalidArgument,
-			"Bucket POST must contain a field named '%s'", querySignature,
+			"Bucket POST must contain a field named '%s'.  If it is specified, please check the order of the fields.", missing,
 		)
 	}
 
