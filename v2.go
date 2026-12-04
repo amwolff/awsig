@@ -95,7 +95,7 @@ func (vr *V2VerifiedRequest[T]) requestChecksum(req ChecksumRequest) error {
 		return fmt.Errorf("uninitialized request")
 	}
 	if req.trailing {
-		return fmt.Errorf("could not add %s: trailing checksums are not supported in V2", req.algorithm)
+		return nestError(ErrInvalidRequest, "%w", nestError(ErrNoTrailer, "could not add %s: trailing checksums are not supported in V2", req.algorithm))
 	}
 	if err := vr.addAlgorithm(req.algorithm); err != nil {
 		return fmt.Errorf("could not add %s: %w", req.algorithm, err)
