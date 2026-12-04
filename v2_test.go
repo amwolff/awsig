@@ -123,6 +123,25 @@ func testV2[T VerifiedRequest[exampleAuthData]](t *testing.T, newV2 func(Credent
 		assert.NoError(t, err)
 		assert.Equal(t, body, b)
 	})
+	t.Run("trailing checksum requested", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPut, "https://awsexamplebucket1.us-west-1.s3.amazonaws.com/photos/puppy.jpg", nil)
+		req.Header.Add("Content-Type", "image/jpeg")
+		req.Header.Add("Content-Length", "94328")
+		req.Header.Add("Date", "Tue, 27 Mar 2007 21:15:45 +0000")
+		req.Header.Add("Authorization", "AWS AKIAIOSFODNN7EXAMPLE:iqRzw+ileNPu1fhspnRs8nOjjIA=")
+
+		v2 := newV2(provider, dummyNow(2007, time.March, 27, 21, 15, 45))
+
+		vr, err := v2.Verify(req, "awsexamplebucket1")
+		assert.NoError(t, err)
+
+		cr, err := NewTrailingChecksumRequest(AlgorithmCRC32)
+		assert.NoError(t, err)
+
+		_, err = vr.Reader(cr)
+		assert.That(t, errors.Is(err, ErrNoTrailer))
+		assert.That(t, errors.Is(err, ErrInvalidRequest))
+	})
 	t.Run("List", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "https://awsexamplebucket1.us-west-1.s3.amazonaws.com/?prefix=photos&max-keys=50&marker=puppy", nil)
 		req.Header.Add("User-Agent", "Mozilla/5.0")

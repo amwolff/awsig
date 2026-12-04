@@ -631,7 +631,7 @@ func (vr *V4VerifiedRequest[T]) requestChecksum(req ChecksumRequest) error {
 	switch req.trailing {
 	case true:
 		if !vr.data.options.trailer {
-			return fmt.Errorf("could not set %s as trailing: not expecting a trailing header", req.algorithm)
+			return nestError(ErrInvalidRequest, "%w", nestError(ErrNoTrailer, "could not set %s as trailing", req.algorithm))
 		}
 		if vr.trailingSumAlgo != nil {
 			return fmt.Errorf("could not set %s as trailing: already set to %s", req.algorithm, *vr.trailingSumAlgo)
