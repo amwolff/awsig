@@ -9,9 +9,11 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/zeebo/assert"
@@ -217,21 +219,13 @@ func testV4[T VerifiedRequest[exampleAuthData]](t *testing.T, newV4 func(Credent
 		})
 	})
 	t.Run("multiple chunks", func(t *testing.T) {
-		newRequest := func(ending string) *http.Request {
-			body := bytes.NewBuffer(nil)
-			body.WriteString("10000;chunk-signature=ad80c730a21e5b8d04586a2213dd63b9a0e99e0e2307b0ade35a65485a288648\r\n")
-			for range 65536 {
-				body.WriteByte('a')
-			}
-			body.WriteString("\r\n")
-			body.WriteString("400;chunk-signature=0055627c9e194cb4542bae2aa5492e3c1575bbb81b612b7d234b86a503ef5497\r\n")
-			for range 1024 {
-				body.WriteByte('a')
-			}
-			body.WriteString("\r\n")
-			body.WriteString("0;chunk-signature=b6c6ea8a5354eaf15b3cb7646744f4275b71ea724fed81ceb9323e279d449df9\r\n")
-			body.WriteString(ending)
-
+		// The chunks without the final chunk's terminating CRLF.
+		chunks := "10000;chunk-signature=ad80c730a21e5b8d04586a2213dd63b9a0e99e0e2307b0ade35a65485a288648\r\n" +
+			strings.Repeat("a", 65536) + "\r\n" +
+			"400;chunk-signature=0055627c9e194cb4542bae2aa5492e3c1575bbb81b612b7d234b86a503ef5497\r\n" +
+			strings.Repeat("a", 1024) + "\r\n" +
+			"0;chunk-signature=b6c6ea8a5354eaf15b3cb7646744f4275b71ea724fed81ceb9323e279d449df9\r\n"
+		newRequest := func(body io.Reader) *http.Request {
 			req := httptest.NewRequest(http.MethodPut, "https://s3.amazonaws.com/examplebucket/chunkObject.txt", body)
 			req.Header.Add("x-amz-date", "20130524T000000Z")
 			req.Header.Add("x-amz-storage-class", "REDUCED_REDUNDANCY")
@@ -244,7 +238,7 @@ func testV4[T VerifiedRequest[exampleAuthData]](t *testing.T, newV4 func(Credent
 		}
 		t.Run("PUT Object", func(t *testing.T) {
 			// The final chunk's empty data is CRLF-terminated, which Content-Length counts.
-			vr, err := v4.Verify(newRequest("\r\n"), "")
+			vr, err := v4.Verify(newRequest(strings.NewReader(chunks+"\r\n")), "")
 			assert.NoError(t, err)
 			assert.Equal(t, accessKeyID, vr.AuthData().accessKeyID)
 
@@ -264,10 +258,14 @@ func testV4[T VerifiedRequest[exampleAuthData]](t *testing.T, newV4 func(Credent
 				{"", io.ErrUnexpectedEOF},
 				{"\r", io.ErrUnexpectedEOF},
 				{"\n", io.ErrUnexpectedEOF},
+				{"ab", io.ErrUnexpectedEOF},
+				{"\n\n", io.ErrUnexpectedEOF},
+				{"\rx", io.ErrUnexpectedEOF},
+				{"ab\r\n", io.ErrUnexpectedEOF},
 				{"\r\nxyz", io.ErrUnexpectedEOF},
 				{"\r\n\r\n", io.ErrUnexpectedEOF},
 			} {
-				vr, err := v4.Verify(newRequest(tt.ending), "")
+				vr, err := v4.Verify(newRequest(strings.NewReader(chunks+tt.ending)), "")
 				assert.NoError(t, err)
 
 				r, err := vr.Reader()
@@ -276,6 +274,43 @@ func testV4[T VerifiedRequest[exampleAuthData]](t *testing.T, newV4 func(Credent
 				_, err = io.ReadAll(r)
 				assert.That(t, errors.Is(err, tt.want))
 			}
+		})
+		t.Run("malformed chunks", func(t *testing.T) {
+			// S3 answers IncompleteBody to a malformed size line or chunk ending, but
+			// SignatureDoesNotMatch when a signature isn't followed by CRLF.
+			for _, tt := range []struct {
+				name string
+				body string
+				want error
+			}{
+				{"size that isn't hex", strings.Replace(chunks, "10000;", "zz;", 1), io.ErrUnexpectedEOF},
+				{"size without a signature", strings.Replace(chunks, "10000;", "10000\r\n", 1), io.ErrUnexpectedEOF},
+				{"size line without a separator", strings.Repeat("1", 40), io.ErrUnexpectedEOF},
+				{"data that doesn't end in CRLF", strings.Replace(chunks, "\r\n400;", "ab400;", 1), io.ErrUnexpectedEOF},
+				{"signature that isn't followed by CRLF", strings.Replace(chunks, "\r\n", "ab", 1), ErrSignatureDoesNotMatch},
+			} {
+				t.Run(tt.name, func(t *testing.T) {
+					vr, err := v4.Verify(newRequest(strings.NewReader(tt.body)), "")
+					assert.NoError(t, err)
+
+					r, err := vr.Reader()
+					assert.NoError(t, err)
+
+					_, err = io.ReadAll(r)
+					assert.That(t, errors.Is(err, tt.want))
+				})
+			}
+		})
+		t.Run("read error after the final chunk", func(t *testing.T) {
+			errRead := errors.New("read error")
+			vr, err := v4.Verify(newRequest(io.MultiReader(strings.NewReader(chunks+"\r\n"), iotest.ErrReader(errRead))), "")
+			assert.NoError(t, err)
+
+			r, err := vr.Reader()
+			assert.NoError(t, err)
+
+			_, err = io.ReadAll(r)
+			assert.That(t, errors.Is(err, errRead))
 		})
 	})
 	t.Run("trailing headers", func(t *testing.T) {
@@ -382,29 +417,31 @@ func testV4[T VerifiedRequest[exampleAuthData]](t *testing.T, newV4 func(Credent
 		const minChunkSize = 8192
 		chunk := bytes.Repeat([]byte{'a'}, minChunkSize)
 
-		var buf bytes.Buffer
-		for _, size := range []int{minChunkSize, minChunkSize, minChunkSize / 8} {
-			fmt.Fprintf(&buf, "%x\r\n", size)
-			buf.Write(chunk[:size])
-			buf.WriteString("\r\n")
+		unsignedChunks := func(sizes ...int) []byte {
+			var buf bytes.Buffer
+			for _, size := range sizes {
+				fmt.Fprintf(&buf, "%x\r\n", size)
+				buf.Write(chunk[:size])
+				buf.WriteString("\r\n")
+			}
+			buf.WriteString("0\r\n")
+			return buf.Bytes()
 		}
-		buf.WriteString("0\r\n")
-		bodyNoTrailer := buf.Bytes()
+		bodyNoTrailer := unsignedChunks(minChunkSize, minChunkSize, minChunkSize/8)
 
-		newUnsignedTrailerRequest := func(trailer string) *http.Request {
-			body := io.MultiReader(
-				bytes.NewReader(bodyNoTrailer),
-				strings.NewReader(trailer),
-			)
-			req := httptest.NewRequest(http.MethodPut, "https://amzn-s3-demo-bucket.s3.amazonaws.com/Key+", body)
+		newUnsignedRequest := func(body []byte) *http.Request {
+			req := httptest.NewRequest(http.MethodPut, "https://amzn-s3-demo-bucket.s3.amazonaws.com/Key+", bytes.NewReader(body))
 			req.Header.Add("Content-Encoding", "aws-chunked")
 			req.Header.Add("x-amz-decoded-content-length", "17408")
 			req.Header.Add("x-amz-content-sha256", "STREAMING-UNSIGNED-PAYLOAD-TRAILER")
 			req.Header.Add("x-amz-trailer", "x-amz-checksum-crc32")
 			req.Header.Add("Authorization", "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request,SignedHeaders=content-encoding;host;x-amz-content-sha256;x-amz-date;x-amz-decoded-content-length;x-amz-trailer,Signature=8fdf2b7a7005b82789d2a9cec832705457298e8a6a908f8c85f17e44c707aa64")
-			req.Header.Add("Content-Length", strconv.Itoa(len(bodyNoTrailer)+len(trailer)))
+			req.Header.Add("Content-Length", strconv.Itoa(len(body)))
 			req.Header.Add("x-amz-date", "20130524T000000Z")
 			return req
+		}
+		newUnsignedTrailerRequest := func(trailer string) *http.Request {
+			return newUnsignedRequest(append(slices.Clone(bodyNoTrailer), trailer...))
 		}
 
 		readAll := func(t *testing.T, req *http.Request, algo ChecksumAlgorithm) error {
@@ -542,6 +579,32 @@ func testV4[T VerifiedRequest[exampleAuthData]](t *testing.T, newV4 func(Credent
 				if tt.expectedErr == ErrInvalidTrailingChecksum {
 					assert.That(t, errors.Is(err, ErrInvalidRequest))
 				}
+			})
+		}
+
+		// Like signed chunks, S3 answers IncompleteBody to a malformed chunk or a decoded length
+		// that doesn't match, but InvalidChunkSizeError to a small chunk that another follows,
+		// whatever the decoded length.
+		replace := func(old, with string) []byte {
+			return bytes.Replace(bodyNoTrailer, []byte(old), []byte(with), 1)
+		}
+		for _, tt := range []struct {
+			name string
+			body []byte
+			want error
+		}{
+			{"size line ending in CR and another byte", replace("2000\r\n", "2000\rx"), io.ErrUnexpectedEOF},
+			{"size with a signature", replace("2000\r\n", "2000;chunk-signature="+testBogusSignatureV4+"\r\n"), io.ErrUnexpectedEOF},
+			{"data that doesn't end in CRLF", replace("\r\n2000", "ab2000"), io.ErrUnexpectedEOF},
+			{"data shorter than the decoded length", unsignedChunks(minChunkSize, minChunkSize, minChunkSize/8-1), io.ErrUnexpectedEOF},
+			{"data longer than the decoded length", unsignedChunks(minChunkSize, minChunkSize, minChunkSize/8+1), io.ErrUnexpectedEOF},
+			{"small chunk that another follows", unsignedChunks(minChunkSize-1, minChunkSize, minChunkSize/8+2), ErrInvalidChunkSize},
+			{"small chunk that a malformed size line follows", []byte("1fff\r\n" + strings.Repeat("a", minChunkSize-1) + "\r\nzz\r\n"), io.ErrUnexpectedEOF},
+		} {
+			t.Run("unsigned/"+tt.name, func(t *testing.T) {
+				body := slices.Concat(tt.body, []byte(checksumHeader+"\r\n"))
+				err := readAll(t, newUnsignedRequest(body), AlgorithmCRC32)
+				assert.That(t, errors.Is(err, tt.want))
 			})
 		}
 
